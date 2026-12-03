@@ -12,6 +12,7 @@
 ## Özellikler
 
 - **44 güvenlik kontrolü**: 7 kategori altında toplanır.
+- **Grafik bağlantı penceresi**: Parametresiz çalıştırınca veya `Start-CuBiSqlAssessment.cmd` dosyasına çift tıklayınca açılır. Bağlantı ve yetki testi yapılabilir.
 - **Read-only**: Script hiçbir ayarı değiştirmez. Önerilen düzeltmeler raporda örnek T-SQL olarak verilir.
 - **Tek dosya, bağımlılık yok**: Modül kurulumu gerekmez, .NET içindeki `System.Data.SqlClient` kullanılır.
 - **Interaktif HTML raporu**: Instance bazlı güvenlik skoru, Status / Severity / Category filtreleri, arama, detay tabloları, kopyalanabilir T-SQL ve Microsoft Learn referansları.
@@ -20,6 +21,10 @@
 - **Windows PowerShell 5.1 ve PowerShell 7+** ile çalışır.
 
 ## Ekran görüntüleri
+
+Bağlantı penceresi:
+
+![Bağlantı penceresi](images/connection-dialog.png)
 
 Instance özeti, güvenlik skoru ve filtreler:
 
@@ -57,6 +62,25 @@ Unblock-File .\Invoke-CuBiSqlAssessment.ps1
 
 ## Kullanım
 
+### Grafik arayüz ile
+
+En kolay yol `Start-CuBiSqlAssessment.cmd` dosyasına çift tıklamaktır. Alternatif olarak script parametresiz çalıştırılabilir:
+
+```powershell
+.\Invoke-CuBiSqlAssessment.ps1
+```
+
+Açılan pencerede:
+
+1. **Server** alanına instance adını yazın. Birden fazla instance için `;` ile ayırın: `SQL01; SQL02\PROD; 10.0.0.5,1433`
+2. **Authentication** olarak Windows Authentication veya SQL Server Authentication seçin.
+3. Gerekirse **Encrypt connection** ve **Trust server certificate** seçeneklerini işaretleyin.
+4. **Çıktı klasörü** ve **Rapor** formatlarını seçin.
+5. **Bağlantıyı test et** ile her instance için bağlantıyı, sürümü ve sysadmin yetkisini kontrol edin.
+6. **Değerlendirmeyi başlat** ile değerlendirmeyi çalıştırın. İlerleme PowerShell penceresinde görünür, bitince HTML raporu açılır.
+
+### Komut satırı ile
+
 Windows Authentication ile tek instance:
 
 ```powershell
@@ -91,7 +115,8 @@ Kayıtlı bir JSON sonucundan raporu yeniden üretme (sunucuya bağlanmaz):
 
 | Parametre | Açıklama |
 |---|---|
-| `-SqlInstance` | Değerlendirilecek instance adı veya adları. Örnek: `SQL01`, `SQL01\INST1`, `"10.0.0.5,1433"` |
+| `-SqlInstance` | Değerlendirilecek instance adı veya adları. Örnek: `SQL01`, `SQL01\INST1`, `"10.0.0.5,1433"`. Verilmezse bağlantı penceresi açılır. |
+| `-Gui` | Parametrelerle birlikte verilse bile bağlantı penceresini açar; verilen değerler pencerede varsayılan olarak gelir. |
 | `-Credential` | SQL Authentication için kullanıcı bilgisi. Verilmezse Windows Authentication kullanılır. |
 | `-Encrypt` | Bağlantıyı TLS ile şifreler. |
 | `-TrustServerCertificate` | Sunucu sertifikasını doğrulamadan kabul eder (self-signed sertifikalar için). |

@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.1.0] - 2026-12-03
+
+### Eklenenler
+
+- Grafik bağlantı penceresi (WinForms): `-SqlInstance` verilmeden çalıştırıldığında veya `-Gui` ile açılır
+  - Çoklu instance (`;` ile ayrılmış), Windows / SQL Server Authentication, Encrypt ve Trust server certificate seçenekleri
+  - Çıktı klasörü, rapor formatı ve "bitince raporu aç" seçimi
+  - "Bağlantıyı test et": her instance için sürüm, bağlanan login ve sysadmin yetkisini gösterir
+- Çift tıklama ile başlatmak için `Start-CuBiSqlAssessment.cmd`
+
+### Değişenler
+
+- Bağlantı ve sorgu hata mesajları sadeleştirildi (PowerShell wrapper mesajı yerine SQL Server'ın asıl hata mesajı gösterilir)
+
 ## [1.0.0] - 2026-12-03
 
 İlk sürüm.

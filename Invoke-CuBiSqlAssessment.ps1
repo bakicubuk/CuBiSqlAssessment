@@ -24,6 +24,11 @@
 .PARAMETER SqlInstance
     Kontrol edilecek SQL Server instance adı veya adları.
     Örnek: SQL01, SQL01\INST1, "10.0.0.5,1433"
+    Verilmezse grafik bağlantı penceresi açılır.
+
+.PARAMETER Gui
+    Bağlantı bilgilerini grafik arayüz (connection dialog) ile almak için kullanılır.
+    -SqlInstance verilmediğinde bu pencere zaten otomatik olarak açılır.
 
 .PARAMETER Credential
     SQL Authentication için kullanıcı bilgisi. Verilmezse Windows Authentication
@@ -57,6 +62,12 @@
     HTML raporu oluşturulduktan sonra otomatik olarak açılmaz.
 
 .EXAMPLE
+    .\Invoke-CuBiSqlAssessment.ps1
+
+    Grafik bağlantı penceresini açar. Server, authentication, çıktı klasörü ve rapor
+    formatı bu pencereden seçilir; "Bağlantıyı test et" ile yetkiler kontrol edilebilir.
+
+.EXAMPLE
     .\Invoke-CuBiSqlAssessment.ps1 -SqlInstance SQL01
 
     Windows Authentication ile SQL01 instance'ını değerlendirir.
@@ -78,7 +89,7 @@
 
 .NOTES
     Ürün   : CuBİ SQL Server Security Assessment
-    Sürüm  : 1.0.0
+    Sürüm  : 1.1.0
     Yazar  : Baki Çubuk - https://bakicubuk.com
     Lisans : MIT
     Gereken yetki: En doğru sonuç için sysadmin. Daha düşük yetkilerde bazı kontroller
@@ -86,8 +97,11 @@
 #>
 [CmdletBinding(DefaultParameterSetName = 'Assess')]
 param(
-    [Parameter(Mandatory = $true, Position = 0, ParameterSetName = 'Assess')]
+    [Parameter(Position = 0, ParameterSetName = 'Assess')]
     [string[]]$SqlInstance,
+
+    [Parameter(ParameterSetName = 'Assess')]
+    [switch]$Gui,
 
     [Parameter(ParameterSetName = 'Assess')]
     [System.Management.Automation.PSCredential]$Credential,
@@ -123,7 +137,7 @@ param(
 $ErrorActionPreference = 'Stop'
 
 $script:ToolName    = 'CuBİ SQL Server Security Assessment'
-$script:ToolVersion = '1.0.0'
+$script:ToolVersion = '1.1.0'
 $script:ToolUrl     = 'https://bakicubuk.com'
 
 foreach ($assemblyName in 'System.Data', 'System.Data.SqlClient') {
@@ -140,6 +154,15 @@ function ConvertTo-CuBiValue {
     if ($Value -is [byte[]]) { return '0x' + (($Value | ForEach-Object { $_.ToString('X2') }) -join '') }
     if ($Value -is [guid]) { return $Value.ToString() }
     return $Value
+}
+
+function Get-CuBiErrorMessage {
+    param($ErrorRecord)
+    $exception = $ErrorRecord.Exception
+    while ($exception -is [System.Management.Automation.MethodInvocationException] -and $exception.InnerException) {
+        $exception = $exception.InnerException
+    }
+    return $exception.Message
 }
 
 function New-CuBiConnection {
@@ -209,7 +232,7 @@ function Invoke-CuBiDatabaseQuery {
 
     foreach ($database in $databases) {
         try { Invoke-CuBiQuery -Connection $Context.Connection -Query $Query -Database $database }
-        catch { [void]$Context.Messages.Add("[$database] $($_.Exception.Message)") }
+        catch { [void]$Context.Messages.Add("[$database] $(Get-CuBiErrorMessage $_)") }
     }
 }
 
@@ -1301,8 +1324,8 @@ function Invoke-CuBiInstanceAssessment {
     Write-Host "[$Instance] Bağlanılıyor..." -ForegroundColor Cyan
     try { $connection = New-CuBiConnection -Instance $Instance }
     catch {
-        Write-Warning "[$Instance] Bağlantı kurulamadı: $($_.Exception.Message)"
-        return [pscustomobject]@{ Instance = $Instance; Connected = $false; Error = $_.Exception.Message; Results = @() }
+        Write-Warning "[$Instance] Bağlantı kurulamadı: $(Get-CuBiErrorMessage $_)"
+        return [pscustomobject]@{ Instance = $Instance; Connected = $false; Error = (Get-CuBiErrorMessage $_); Results = @() }
     }
 
     try {
@@ -1340,7 +1363,7 @@ function Invoke-CuBiInstanceAssessment {
             }
             catch {
                 $status = 'Error'
-                $details = "Kontrol çalıştırılamadı: $($_.Exception.Message)"
+                $details = "Kontrol çalıştırılamadı: $(Get-CuBiErrorMessage $_)"
                 $data = @()
             }
             if ($context.Messages.Count -gt $before) {
@@ -1770,7 +1793,354 @@ function Write-CuBiSummary {
 
 #endregion
 
+#region Bağlantı penceresi (GUI)
+
+function Show-CuBiConnectionDialog {
+    if ($PSVersionTable.PSEdition -eq 'Core' -and -not $IsWindows) {
+        throw 'Grafik arayüz yalnızca Windows üzerinde çalışır. -SqlInstance parametresini kullanın.'
+    }
+    Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+    [System.Windows.Forms.Application]::EnableVisualStyles()
+
+    $navy    = [System.Drawing.Color]::FromArgb(10, 34, 64)
+    $accent  = [System.Drawing.Color]::FromArgb(15, 94, 168)
+    $muted   = [System.Drawing.Color]::FromArgb(95, 107, 127)
+    $okColor = [System.Drawing.Color]::FromArgb(28, 138, 76)
+    $wnColor = [System.Drawing.Color]::FromArgb(199, 106, 0)
+    $erColor = [System.Drawing.Color]::FromArgb(198, 40, 40)
+    $footBg  = [System.Drawing.Color]::FromArgb(243, 245, 249)
+    $font    = New-Object System.Drawing.Font('Segoe UI', 10)
+    $small   = New-Object System.Drawing.Font('Segoe UI', 8.5)
+    $inputWidth = 380
+
+    $form = New-Object System.Windows.Forms.Form
+    $form.Text = "$script:ToolName v$script:ToolVersion"
+    $form.Font = $font
+    $form.BackColor = [System.Drawing.Color]::White
+    $form.StartPosition = 'CenterScreen'
+    $form.FormBorderStyle = 'FixedDialog'
+    $form.MaximizeBox = $false
+    $form.MinimizeBox = $false
+    $form.ShowIcon = $false
+    $form.AutoSize = $true
+    $form.AutoSizeMode = 'GrowAndShrink'
+
+    $root = New-Object System.Windows.Forms.TableLayoutPanel
+    $root.ColumnCount = 1
+    $root.AutoSize = $true
+    $root.Dock = 'Fill'
+    $form.Controls.Add($root)
+
+    # Başlık
+    $header = New-Object System.Windows.Forms.TableLayoutPanel
+    $header.ColumnCount = 2
+    $header.AutoSize = $true
+    $header.Dock = 'Fill'
+    $header.BackColor = $navy
+    $header.Padding = New-Object System.Windows.Forms.Padding(18, 14, 18, 14)
+    $header.Margin = New-Object System.Windows.Forms.Padding(0)
+
+    $logo = New-Object System.Windows.Forms.Label
+    $logo.Text = 'CuBİ'
+    $logo.Font = New-Object System.Drawing.Font('Segoe UI', 11, [System.Drawing.FontStyle]::Bold)
+    $logo.ForeColor = [System.Drawing.Color]::White
+    $logo.BackColor = [System.Drawing.Color]::FromArgb(36, 62, 98)
+    $logo.TextAlign = 'MiddleCenter'
+    $logo.Size = New-Object System.Drawing.Size(54, 54)
+    $logo.Margin = New-Object System.Windows.Forms.Padding(0, 0, 14, 0)
+    $header.Controls.Add($logo, 0, 0)
+
+    $titles = New-Object System.Windows.Forms.FlowLayoutPanel
+    $titles.FlowDirection = 'TopDown'
+    $titles.AutoSize = $true
+    $titles.WrapContents = $false
+    $titles.Anchor = 'Left'
+    $titles.Margin = New-Object System.Windows.Forms.Padding(0)
+    $title = New-Object System.Windows.Forms.Label
+    $title.Text = "SQL Server'a bağlan"
+    $title.Font = New-Object System.Drawing.Font('Segoe UI', 15, [System.Drawing.FontStyle]::Bold)
+    $title.ForeColor = [System.Drawing.Color]::White
+    $title.AutoSize = $true
+    $subtitle = New-Object System.Windows.Forms.Label
+    $subtitle.Text = "$script:ToolName v$script:ToolVersion  ·  read-only güvenlik değerlendirmesi"
+    $subtitle.ForeColor = [System.Drawing.Color]::FromArgb(200, 214, 233)
+    $subtitle.Font = $small
+    $subtitle.AutoSize = $true
+    $titles.Controls.AddRange(@($title, $subtitle))
+    $header.Controls.Add($titles, 1, 0)
+    $root.Controls.Add($header)
+
+    # Form alanları
+    $body = New-Object System.Windows.Forms.TableLayoutPanel
+    $body.ColumnCount = 3
+    $body.AutoSize = $true
+    $body.Dock = 'Fill'
+    $body.Padding = New-Object System.Windows.Forms.Padding(18, 14, 18, 6)
+    [void]$body.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::AutoSize)))
+    [void]$body.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::Absolute, $inputWidth)))
+    [void]$body.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::AutoSize)))
+    $root.Controls.Add($body)
+
+    $row = 0
+    $addRow = {
+        param([string]$Text, $Control, $Extra)
+        $label = New-Object System.Windows.Forms.Label
+        $label.Text = $Text
+        $label.AutoSize = $true
+        $label.ForeColor = $muted
+        $label.Anchor = 'Left'
+        $label.Margin = New-Object System.Windows.Forms.Padding(0, 6, 14, 6)
+        $body.Controls.Add($label, 0, $script:dialogRow)
+        $Control.Anchor = 'Left, Right'
+        $Control.Margin = New-Object System.Windows.Forms.Padding(0, 4, 0, 4)
+        $body.Controls.Add($Control, 1, $script:dialogRow)
+        if ($Extra) {
+            $Extra.Margin = New-Object System.Windows.Forms.Padding(8, 3, 0, 3)
+            $body.Controls.Add($Extra, 2, $script:dialogRow)
+        }
+        $script:dialogRow++
+    }
+    $script:dialogRow = $row
+
+    $serverBox = New-Object System.Windows.Forms.TextBox
+    $serverBox.Text = 'localhost'
+    if ($SqlInstance) { $serverBox.Text = ($SqlInstance -join '; ') }
+    & $addRow 'Server:' $serverBox
+
+    $hint = New-Object System.Windows.Forms.Label
+    $hint.Text = 'Birden fazla instance için ; ile ayırın. Örnek: SQL01; SQL02\PROD; 10.0.0.5,1433'
+    $hint.Font = $small
+    $hint.ForeColor = $muted
+    $hint.AutoSize = $true
+    $hint.Margin = New-Object System.Windows.Forms.Padding(0, 0, 0, 6)
+    $body.Controls.Add($hint, 1, $script:dialogRow)
+    $body.SetColumnSpan($hint, 2)
+    $script:dialogRow++
+
+    $authCombo = New-Object System.Windows.Forms.ComboBox
+    $authCombo.DropDownStyle = 'DropDownList'
+    [void]$authCombo.Items.AddRange(@('Windows Authentication', 'SQL Server Authentication'))
+    $authCombo.SelectedIndex = 0
+    if ($Credential) { $authCombo.SelectedIndex = 1 }
+    & $addRow 'Authentication:' $authCombo
+
+    $winUser = New-Object System.Windows.Forms.Label
+    $winUser.Text = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+    $winUser.AutoSize = $true
+    & $addRow 'Windows user:' $winUser
+
+    $userBox = New-Object System.Windows.Forms.TextBox
+    if ($Credential) { $userBox.Text = $Credential.UserName }
+    & $addRow 'Username:' $userBox
+
+    $passBox = New-Object System.Windows.Forms.TextBox
+    $passBox.UseSystemPasswordChar = $true
+    & $addRow 'Password:' $passBox
+
+    $connOptions = New-Object System.Windows.Forms.FlowLayoutPanel
+    $connOptions.AutoSize = $true
+    $connOptions.WrapContents = $false
+    $chkEncrypt = New-Object System.Windows.Forms.CheckBox
+    $chkEncrypt.Text = 'Encrypt connection'
+    $chkEncrypt.AutoSize = $true
+    $chkEncrypt.Checked = [bool]$Encrypt
+    $chkTrust = New-Object System.Windows.Forms.CheckBox
+    $chkTrust.Text = 'Trust server certificate'
+    $chkTrust.AutoSize = $true
+    $chkTrust.Checked = [bool]$TrustServerCertificate
+    $connOptions.Controls.AddRange(@($chkEncrypt, $chkTrust))
+    & $addRow 'Bağlantı:' $connOptions
+
+    $outBox = New-Object System.Windows.Forms.TextBox
+    $outBox.Text = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputPath)
+    $browse = New-Object System.Windows.Forms.Button
+    $browse.Text = 'Gözat...'
+    $browse.AutoSize = $true
+    & $addRow 'Çıktı klasörü:' $outBox $browse
+
+    $formatPanel = New-Object System.Windows.Forms.FlowLayoutPanel
+    $formatPanel.AutoSize = $true
+    $formatPanel.WrapContents = $false
+    $chkHtml = New-Object System.Windows.Forms.CheckBox
+    $chkHtml.Text = 'HTML'; $chkHtml.AutoSize = $true; $chkHtml.Checked = ($Format -contains 'Html')
+    $chkJson = New-Object System.Windows.Forms.CheckBox
+    $chkJson.Text = 'JSON'; $chkJson.AutoSize = $true; $chkJson.Checked = ($Format -contains 'Json')
+    $chkCsv = New-Object System.Windows.Forms.CheckBox
+    $chkCsv.Text = 'CSV'; $chkCsv.AutoSize = $true; $chkCsv.Checked = ($Format -contains 'Csv')
+    $chkOpen = New-Object System.Windows.Forms.CheckBox
+    $chkOpen.Text = 'Bitince raporu aç'; $chkOpen.AutoSize = $true; $chkOpen.Checked = -not $NoOpen
+    $chkOpen.Margin = New-Object System.Windows.Forms.Padding(16, 3, 3, 3)
+    $formatPanel.Controls.AddRange(@($chkHtml, $chkJson, $chkCsv, $chkOpen))
+    & $addRow 'Rapor:' $formatPanel
+
+    $status = New-Object System.Windows.Forms.Label
+    $status.AutoSize = $true
+    $status.MaximumSize = New-Object System.Drawing.Size(($inputWidth + 220), 0)
+    $status.Margin = New-Object System.Windows.Forms.Padding(0, 8, 0, 4)
+    $status.ForeColor = $muted
+    $status.Text = 'Script yalnızca read-only sorgular çalıştırır. En doğru sonuç için sysadmin yetkisi önerilir.'
+    $body.Controls.Add($status, 0, $script:dialogRow)
+    $body.SetColumnSpan($status, 3)
+
+    # Butonlar
+    $footer = New-Object System.Windows.Forms.FlowLayoutPanel
+    $footer.FlowDirection = 'RightToLeft'
+    $footer.AutoSize = $true
+    $footer.Dock = 'Fill'
+    $footer.BackColor = $footBg
+    $footer.Padding = New-Object System.Windows.Forms.Padding(18, 12, 18, 12)
+    $footer.Margin = New-Object System.Windows.Forms.Padding(0)
+
+    $start = New-Object System.Windows.Forms.Button
+    $start.Text = 'Değerlendirmeyi başlat'
+    $start.AutoSize = $true
+    $start.Padding = New-Object System.Windows.Forms.Padding(10, 4, 10, 4)
+    $start.BackColor = $accent
+    $start.ForeColor = [System.Drawing.Color]::White
+    $start.FlatStyle = 'Flat'
+    $start.FlatAppearance.BorderSize = 0
+    $cancel = New-Object System.Windows.Forms.Button
+    $cancel.Text = 'İptal'
+    $cancel.AutoSize = $true
+    $cancel.Padding = New-Object System.Windows.Forms.Padding(10, 4, 10, 4)
+    $cancel.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
+    $test = New-Object System.Windows.Forms.Button
+    $test.Text = 'Bağlantıyı test et'
+    $test.AutoSize = $true
+    $test.Padding = New-Object System.Windows.Forms.Padding(10, 4, 10, 4)
+    $footer.Controls.AddRange(@($start, $cancel, $test))
+    $root.Controls.Add($footer)
+
+    $form.AcceptButton = $start
+    $form.CancelButton = $cancel
+
+    # Davranışlar
+    $setAuth = {
+        $sqlAuth = ($authCombo.SelectedIndex -eq 1)
+        $userBox.Enabled = $sqlAuth
+        $passBox.Enabled = $sqlAuth
+    }
+    & $setAuth
+    $authCombo.Add_SelectedIndexChanged($setAuth)
+
+    $setStatus = {
+        param([string]$Text, $Color)
+        $status.Text = $Text
+        $status.ForeColor = $Color
+        $form.Refresh()
+    }
+
+    $browse.Add_Click({
+        $dialog = New-Object System.Windows.Forms.FolderBrowserDialog
+        $dialog.Description = 'Raporların kaydedileceği klasörü seçin'
+        if (Test-Path -LiteralPath $outBox.Text) { $dialog.SelectedPath = $outBox.Text }
+        if ($dialog.ShowDialog($form) -eq [System.Windows.Forms.DialogResult]::OK) { $outBox.Text = $dialog.SelectedPath }
+        $dialog.Dispose()
+    })
+
+    # Form değerlerini script parametrelerine aktarır; hata varsa mesaj döndürür.
+    $apply = {
+        $instances = @($serverBox.Text -split ';' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+        if ($instances.Count -eq 0) { return 'En az bir server adı girin.' }
+        $formats = @()
+        if ($chkHtml.Checked) { $formats += 'Html' }
+        if ($chkJson.Checked) { $formats += 'Json' }
+        if ($chkCsv.Checked) { $formats += 'Csv' }
+        if ($formats.Count -eq 0) { return 'En az bir rapor formatı seçin.' }
+        if (-not $outBox.Text.Trim()) { return 'Çıktı klasörünü belirtin.' }
+
+        if ($authCombo.SelectedIndex -eq 1) {
+            if (-not $userBox.Text.Trim()) { return 'SQL Server Authentication için username girin.' }
+            $secure = New-Object System.Security.SecureString
+            foreach ($character in $passBox.Text.ToCharArray()) { $secure.AppendChar($character) }
+            $secure.MakeReadOnly()
+            $script:Credential = New-Object System.Management.Automation.PSCredential($userBox.Text.Trim(), $secure)
+        }
+        else {
+            $script:Credential = $null
+        }
+
+        $script:SqlInstance = $instances
+        $script:Encrypt = [switch]$chkEncrypt.Checked
+        $script:TrustServerCertificate = [switch]$chkTrust.Checked
+        $script:OutputPath = $outBox.Text.Trim()
+        $script:Format = $formats
+        $script:NoOpen = [switch](-not $chkOpen.Checked)
+        return $null
+    }
+
+    $test.Add_Click({
+        $problem = & $apply
+        if ($problem) { & $setStatus $problem $erColor; return }
+
+        & $setStatus 'Bağlantı test ediliyor...' $muted
+        $form.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
+        $lines = @()
+        $color = $okColor
+        foreach ($instance in $script:SqlInstance) {
+            try {
+                $connection = New-CuBiConnection -Instance $instance
+                try {
+                    $info = @(Invoke-CuBiQuery -Connection $connection -Query @'
+SELECT CAST(SERVERPROPERTY('ProductVersion') AS nvarchar(64)) AS ProductVersion,
+       CAST(SERVERPROPERTY('Edition') AS nvarchar(128)) AS Edition,
+       CAST(SERVERPROPERTY('EngineEdition') AS int) AS EngineEdition,
+       SUSER_SNAME() AS LoginName,
+       IS_SRVROLEMEMBER('sysadmin') AS IsSysadmin;
+'@)[0]
+                }
+                finally { $connection.Dispose() }
+
+                if ([int]$info.EngineEdition -eq 5) {
+                    $lines += "✖ ${instance}: Azure SQL Database desteklenmiyor."
+                    $color = $erColor
+                }
+                elseif ([int]$info.IsSysadmin -eq 1) {
+                    $lines += "✔ ${instance}: $($info.ProductVersion), $($info.Edition) - $($info.LoginName) (sysadmin)"
+                }
+                else {
+                    $lines += "⚠ ${instance}: $($info.ProductVersion) - $($info.LoginName) sysadmin değil, bazı kontroller eksik sonuç verebilir."
+                    if ($color -ne $erColor) { $color = $wnColor }
+                }
+            }
+            catch {
+                $lines += "✖ ${instance}: $(Get-CuBiErrorMessage $_)"
+                $color = $erColor
+            }
+        }
+        $form.Cursor = [System.Windows.Forms.Cursors]::Default
+        & $setStatus ($lines -join [Environment]::NewLine) $color
+    })
+
+    $start.Add_Click({
+        $problem = & $apply
+        if ($problem) { & $setStatus $problem $erColor; return }
+        $form.DialogResult = [System.Windows.Forms.DialogResult]::OK
+        $form.Close()
+    })
+
+    $form.Add_Shown({ $form.Activate(); $serverBox.Focus(); $serverBox.SelectAll() })
+
+    try {
+        $dialogResult = $form.ShowDialog()
+        return ($dialogResult -eq [System.Windows.Forms.DialogResult]::OK)
+    }
+    finally {
+        $passBox.Text = ''
+        $form.Dispose()
+    }
+}
+
+#endregion
+
 #region Ana akış
+
+if ($PSCmdlet.ParameterSetName -eq 'Assess' -and ($Gui -or -not $SqlInstance)) {
+    if (-not (Show-CuBiConnectionDialog)) {
+        Write-Host 'Değerlendirme iptal edildi.' -ForegroundColor Yellow
+        return
+    }
+}
 
 if ($PSCmdlet.ParameterSetName -eq 'FromJson') {
     $report = Get-Content -LiteralPath $FromJson -Raw -Encoding UTF8 | ConvertFrom-Json
