@@ -1,0 +1,5 @@
+# Rapor çıktıları hassas bilgi içerir, repoya eklenmemeli
+CuBi-SQL-Assessment/
+*.html
+*.json
+*.csv
