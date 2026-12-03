@@ -1,5 +1,37 @@
 # Changelog
 
+## [1.2.0] - 2026-12-04
+
+### Eklenenler
+
+- **Amazon RDS for SQL Server** desteği
+  - Platform otomatik algılanır (`rdsadmin` veritabanı)
+  - AWS tarafından yönetilen 8 kontrol `N/A` olarak işaretlenir (CFG-007, AUTH-002, AUTH-006, AUD-003, SRV-002, ENC-005, BAK-001, BAK-002)
+  - `rdsa` ve `rdsadmin` gibi AWS nesneleri bulgulardan hariç tutulur
+  - ENC-001 RDS'te şifresiz bağlantıları kontrol eder ve `rds.force_ssl` önerir
+- **Azure SQL Database** desteği
+  - Her veritabanı için ayrı bağlantı; master erişimi yoksa doğrudan veritabanına bağlanma
+  - Yeni kontroller: AZ-001 - AZ-008 (firewall kuralları, SQL authentication logins, contained users, dbmanager / loginmanager, principal türleri, TDE, Azure tarafında doğrulanacak ayarlar)
+  - Microsoft Entra authentication: `EntraPassword`, `EntraIntegrated` ve `EntraToken` (Az.Accounts)
+- Yeni kontrol: PRIV-010 public database role permissions (tüm platformlar)
+- Yeni parametreler: `-Platform`, `-Authentication`, `-Database`
+- Bağlantı penceresi
+  - Platform seçimi (SQL Server / AWS RDS / Azure SQL Database), sunucu adından otomatik platform seçimi
+  - Platforma göre değişen Authentication listesi
+  - Açılır-kapanır **Bağlantı ayarları** (TLS, Timeout, Database) ve **Rapor ayarları** (çıktı klasörü, format, raporu aç) bölümleri
+  - "Bağlantıyı test et" algılanan platformu da gösterir
+- HTML raporu
+  - Hedef, platform, rapor tarihi ve kontrol sayısı özet kutuları
+  - **Sonuç özeti**: tıklanabilir status kartları, dağılım çubuğu ve "X / Y kontrol aksiyon gerektiriyor"
+  - Sayaçlı status filtre butonları, **Tümünü aç / Tümünü kapat**
+  - **Kategori ve status dağılımı** matrisi ve status açıklamaları
+  - Kategoriye göre gruplanmış, açılır-kapanır bulgular ve **Başa dön** bağlantıları
+- CSV çıktısına Platform sütunu
+
+### Değişenler
+
+- PRIV-006, PRIV-007 ve ENC-004 artık Azure SQL Database'de de çalışır
+
 ## [1.1.0] - 2026-12-03
 
 ### Eklenenler
