@@ -10,9 +10,11 @@
     dışa aktarılabilir.
 
     Kontrol alanları:
+      - Information (system overview, contained availability groups)
       - Surface Area Configuration (xp_cmdshell, CLR, OLE Automation ...)
-      - Authentication (Mixed Mode, sa, password policy, zayıf parolalar ...)
-      - Authorization (sysadmin, CONTROL SERVER, public, guest, TRUSTWORTHY ...)
+      - Authentication (Mixed Mode, sa, password policy, zayıf parolalar, NTLM ve SQL Authentication kullanımı ...)
+      - Authorization (sysadmin, securityadmin, CONTROL SERVER, public, guest, TRUSTWORTHY ...)
+      - Database Configuration (DB_CHAINING, veritabanı sahipliği, AUTO_CLOSE)
       - Encryption (Force Encryption, TDE, sertifikalar, symmetric key algoritmaları ...)
       - Auditing (SQL Server Audit, login auditing, error log sayısı)
       - Server Configuration (sürüm desteği, service account, port, linked server ...)
@@ -116,7 +118,7 @@
 
 .NOTES
     Ürün   : CuBİ SQL Server Security Assessment
-    Sürüm  : 1.2.0
+    Sürüm  : 1.3.0
     Yazar  : Baki Çubuk - https://bakicubuk.com
     Lisans : MIT
     Gereken yetki: En doğru sonuç için sysadmin. Daha düşük yetkilerde bazı kontroller
@@ -175,7 +177,7 @@ param(
 $ErrorActionPreference = 'Stop'
 
 $script:ToolName    = 'CuBİ SQL Server Security Assessment'
-$script:ToolVersion = '1.2.0'
+$script:ToolVersion = '1.3.0'
 $script:ToolUrl     = 'https://bakicubuk.com'
 
 foreach ($assemblyName in 'System.Data', 'System.Data.SqlClient') {
@@ -455,6 +457,108 @@ function Add-CuBiCheck {
     if (-not $Definition.ContainsKey('Platforms')) { $Definition['Platforms'] = @('SqlServer', 'AwsRds') }
     if (-not $Definition.ContainsKey('NotApplicableOn')) { $Definition['NotApplicableOn'] = @{} }
     $script:Checks.Add([pscustomobject]$Definition)
+}
+
+# Kullanıcı oturumlarını authentication scheme'e göre gruplar (AUTH-008 ve AUTH-009 kullanır)
+function Get-CuBiSessionAuth {
+    param($Context)
+    Invoke-CuBiQuery -Connection $Context.Connection -Query @'
+SELECT c.auth_scheme AS AuthScheme, c.net_transport AS Transport, s.login_name AS LoginName,
+       s.host_name AS HostName, s.program_name AS ProgramName, COUNT(*) AS Sessions
+FROM sys.dm_exec_connections AS c
+JOIN sys.dm_exec_sessions AS s ON s.session_id = c.session_id
+WHERE s.is_user_process = 1 AND c.session_id <> @@SPID
+GROUP BY c.auth_scheme, c.net_transport, s.login_name, s.host_name, s.program_name;
+'@
+}
+
+function Get-CuBiSum {
+    param($Rows, [string]$Property)
+    $sum = ($Rows | Measure-Object -Property $Property -Sum).Sum
+    if ($null -eq $sum) { return 0 }
+    return [int]$sum
+}
+
+# ----------------------------------------------------------------- Information
+
+Add-CuBiCheck @{
+    Id             = 'INFO-001'
+    Category       = 'Information'
+    Severity       = 'Info'
+    Title          = 'System overview'
+    Description    = 'Instance sürümü, patch seviyesi, edition, işletim sistemi, donanım ve çalışma süresi gibi bağlam bilgileri. Diğer bulguları yorumlarken referans olarak kullanılır.'
+    Recommendation = 'SQL Server''ı en güncel Cumulative Update ve güvenlik güncellemeleri ile güncel tutun. Contained Availability Group kullanıyorsanız AG listener''ına bağlanarak ayrıca değerlendirin.'
+    Reference      = 'https://learn.microsoft.com/en-us/troubleshoot/sql/releases/download-and-install-latest-updates'
+    Platforms      = @('SqlServer', 'AwsRds', 'AzureSqlDb')
+    Test           = {
+        param($c)
+        $s = $c.Server
+        $rows = New-Object System.Collections.Generic.List[object]
+        $add = { param($name, $value) if ($null -ne $value -and "$value" -ne '') { $rows.Add([pscustomobject]@{ Property = $name; Value = "$value" }) } }
+        & $add 'Server name' $s.ServerName
+        & $add 'Platform' $script:PlatformNames[$c.Platform]
+        & $add 'Product version' $s.ProductVersion
+        & $add 'Product level' ((@($s.ProductLevel, $s.ProductUpdateLevel) | Where-Object { $_ }) -join ' ')
+        & $add 'Edition' $s.Edition
+        if ($c.Platform -eq 'AzureSqlDb') {
+            & $add 'Değerlendirilen veritabanı sayısı' @($c.UserDatabases).Count
+            return New-CuBiResult Info "$($s.Edition) $($s.ProductVersion)" $rows
+        }
+        $authMode = if ([int]$s.IsIntegratedSecurityOnly -eq 1) { 'Windows Authentication' } else { 'Mixed Mode' }
+        & $add 'Authentication mode' $authMode
+        & $add 'Failover Cluster' $(if ([int]$s.IsClustered -eq 1) { 'Evet' } else { 'Hayır' })
+        & $add 'Always On (HADR)' $(if ([int]$s.IsHadrEnabled -eq 1) { 'Etkin' } else { 'Kapalı' })
+        try {
+            $extra = @(Invoke-CuBiQuery -Connection $c.Connection -Query "SELECT CAST(SERVERPROPERTY('Collation') AS nvarchar(128)) AS Collation, CAST(SERVERPROPERTY('MachineName') AS nvarchar(128)) AS MachineName;")[0]
+            & $add 'Machine name' $extra.MachineName
+            & $add 'Server collation' $extra.Collation
+        }
+        catch { }
+        try {
+            $os = @(Invoke-CuBiQuery -Connection $c.Connection -Query 'SELECT host_platform AS HostPlatform, host_distribution AS HostDistribution, host_release AS HostRelease FROM sys.dm_os_host_info;')[0]
+            & $add 'Operating system' "$($os.HostDistribution) ($($os.HostPlatform) $($os.HostRelease))"
+        }
+        catch { }
+        try {
+            $sys = @(Invoke-CuBiQuery -Connection $c.Connection -Query 'SELECT cpu_count AS CpuCount, CAST(physical_memory_kb / 1024 AS bigint) AS MemoryMB, sqlserver_start_time AS StartTime FROM sys.dm_os_sys_info;')[0]
+            & $add 'CPU (logical)' $sys.CpuCount
+            & $add 'Memory (MB)' $sys.MemoryMB
+            if ($sys.StartTime) {
+                $days = [math]::Floor(((Get-Date) - [datetime]$sys.StartTime).TotalDays)
+                & $add 'SQL Server start time' "$($sys.StartTime) ($days gün)"
+            }
+        }
+        catch { }
+        & $add 'Veritabanı sayısı (kullanıcı)' @($c.Databases | Where-Object { [int]$_.database_id -gt 4 }).Count
+        return New-CuBiResult Info "$($s.Edition) $($s.ProductVersion) $($s.ProductUpdateLevel)".Trim() $rows
+    }
+}
+
+Add-CuBiCheck @{
+    Id              = 'INFO-002'
+    Category        = 'Information'
+    Severity        = 'Info'
+    Title           = 'Contained Availability Groups'
+    Description     = 'SQL Server 2022 ile gelen contained availability group''lar kendi master ve msdb veritabanlarını taşır. Bu AG''lerdeki login''ler, yetkiler ve job''lar instance seviyesinde görünmez.'
+    Recommendation  = 'Contained AG varsa, AG listener''ına bağlanarak bu değerlendirmeyi ayrıca çalıştırın. Orphaned kullanıcı gibi kontroller host instance üzerinden doğru sonuç vermez.'
+    Reference       = 'https://learn.microsoft.com/en-us/sql/database-engine/availability-groups/windows/contained-availability-groups-overview'
+    NotApplicableOn = @{ AwsRds = 'Amazon RDS''te availability group''lar Multi-AZ kapsamında AWS tarafından yönetilir.' }
+    Test            = {
+        param($c)
+        $major = [int](([string]$c.Server.ProductVersion).Split('.')[0])
+        if ($major -lt 16) { return New-CuBiResult NotApplicable 'Contained availability group SQL Server 2022 (16.x) ve sonrasında bulunur.' }
+        if ([int]$c.Server.IsHadrEnabled -ne 1) { return New-CuBiResult Info 'Always On availability groups etkin değil; contained AG yok.' }
+        $rows = @(Invoke-CuBiQuery -Connection $c.Connection -Query @'
+SELECT ag.name AS AvailabilityGroup, ag.is_contained AS IsContained,
+       (SELECT COUNT(*) FROM sys.availability_replicas AS r WHERE r.group_id = ag.group_id) AS Replicas,
+       (SELECT COUNT(*) FROM sys.availability_databases_cluster AS d WHERE d.group_id = ag.group_id) AS Databases
+FROM sys.availability_groups AS ag
+ORDER BY ag.name;
+'@)
+        $contained = @($rows | Where-Object { [bool]$_.IsContained })
+        if ($contained.Count -eq 0) { return New-CuBiResult Info "$($rows.Count) availability group var; contained AG yok." $rows }
+        return New-CuBiResult Info "$($contained.Count) contained availability group bulundu. Her birini listener üzerinden ayrıca değerlendirin." $rows
+    }
 }
 
 # ---------------------------------------------------------------- Surface Area
@@ -798,6 +902,77 @@ WHERE type IN ('U', 'G')
     }
 }
 
+Add-CuBiCheck @{
+    Id             = 'AUTH-008'
+    Category       = 'Authentication'
+    Severity       = 'Medium'
+    Title          = 'SQL Authentication usage'
+    Description    = 'Aktif kullanıcı oturumlarının ne kadarının SQL Authentication ile açıldığını gösterir. SQL login parolaları uygulama yapılandırmalarında saklanır ve Active Directory hesap politikalarının dışında kalır.'
+    Recommendation = 'SQL Authentication kullanan uygulamaları tespit edin ve mümkün olanları Windows Authentication (gMSA / service account) ile bağlanacak şekilde taşıyın. Kalan SQL login''lerinde CHECK_POLICY açık olsun.'
+    Reference      = 'https://learn.microsoft.com/en-us/sql/relational-databases/security/choose-an-authentication-mode'
+    Test           = {
+        param($c)
+        if ([int]$c.Server.IsIntegratedSecurityOnly -eq 1) { return New-CuBiResult Pass 'Instance yalnızca Windows Authentication kabul ediyor.' }
+        if ([int]$c.Server.HasViewServerState -ne 1) { return New-CuBiResult NotApplicable 'Diğer oturumları görmek için VIEW SERVER STATE yetkisi gerekiyor.' }
+        $sessions = @(Get-CuBiSessionAuth $c)
+        $total = Get-CuBiSum $sessions 'Sessions'
+        if ($total -eq 0) { return New-CuBiResult NotApplicable 'Değerlendirme anında başka kullanıcı oturumu yoktu.' }
+        $sql = @($sessions | Where-Object { $_.AuthScheme -eq 'SQL' })
+        $sqlCount = Get-CuBiSum $sql 'Sessions'
+        $percent = [math]::Round(100 * $sqlCount / $total, 1)
+        $data = @($sql | Sort-Object { [int]$_.Sessions } -Descending | Select-Object LoginName, HostName, ProgramName, Sessions)
+        $text = "$total kullanıcı oturumunun $sqlCount adedi (%$percent) SQL Authentication kullanıyor."
+        if ($sqlCount -eq 0) { return New-CuBiResult Pass "$total kullanıcı oturumunun hiçbiri SQL Authentication kullanmıyor." }
+        if ($percent -lt 10) { return New-CuBiResult Info $text $data }
+        return New-CuBiResult Warning $text $data
+    }
+}
+
+Add-CuBiCheck @{
+    Id             = 'AUTH-009'
+    Category       = 'Authentication'
+    Severity       = 'Medium'
+    Title          = 'NTLM Authentication usage'
+    Description    = 'Windows Authentication ile açılan oturumların Kerberos yerine NTLM kullanıp kullanmadığını gösterir. NTLM; relay ve pass-the-hash saldırılarına açıktır ve Microsoft tarafından kullanımdan kaldırılma sürecindedir. Uzak bağlantılarda NTLM görülmesi genellikle eksik veya hatalı SPN kaydına işaret eder.'
+    Recommendation = 'SQL Server servis hesabı için MSSQLSvc SPN kayıtlarını kontrol edin, istemcilerin IP veya alias yerine FQDN ile bağlanmasını sağlayın ve NTLM kullanan istemcileri Kerberos''a taşıyın. Shared memory (yerel) bağlantılar değerlendirmeye dahil edilmez.'
+    Remediation    = "setspn -L <DOMAIN\sql_service_account>`nsetspn -Q MSSQLSvc/<sunucu_fqdn>:1433`nsetspn -S MSSQLSvc/<sunucu_fqdn>:1433 <DOMAIN\sql_service_account>`nsetspn -S MSSQLSvc/<sunucu_fqdn> <DOMAIN\sql_service_account>"
+    Reference      = 'https://learn.microsoft.com/en-us/sql/database-engine/configure-windows/register-a-service-principal-name-for-kerberos-connections'
+    Test           = {
+        param($c)
+        if ([int]$c.Server.HasViewServerState -ne 1) { return New-CuBiResult NotApplicable 'Diğer oturumları görmek için VIEW SERVER STATE yetkisi gerekiyor.' }
+        $sessions = @(Get-CuBiSessionAuth $c | Where-Object { $_.AuthScheme -in 'NTLM', 'KERBEROS' -and $_.Transport -ne 'Shared memory' })
+        $total = Get-CuBiSum $sessions 'Sessions'
+        if ($total -eq 0) { return New-CuBiResult NotApplicable 'Değerlendirme anında uzak Windows Authentication oturumu yoktu.' }
+        $ntlm = @($sessions | Where-Object { $_.AuthScheme -eq 'NTLM' })
+        $ntlmCount = Get-CuBiSum $ntlm 'Sessions'
+        $percent = [math]::Round(100 * $ntlmCount / $total, 1)
+        $data = @($ntlm | Sort-Object { [int]$_.Sessions } -Descending | Select-Object LoginName, HostName, ProgramName, Transport, Sessions)
+        if ($ntlmCount -eq 0) { return New-CuBiResult Pass "$total uzak Windows Authentication oturumunun tamamı Kerberos kullanıyor." }
+        $text = "$total uzak Windows Authentication oturumunun $ntlmCount adedi (%$percent) NTLM kullanıyor."
+        if ($percent -ge 25) { return New-CuBiResult Fail $text $data }
+        return New-CuBiResult Warning $text $data
+    }
+}
+
+Add-CuBiCheck @{
+    Id             = 'AUTH-010'
+    Category       = 'Authentication'
+    Severity       = 'Medium'
+    Title          = 'Orphaned Windows logins'
+    Description    = 'Active Directory''de artık bulunmayan Windows kullanıcı ve grupları için tanımlı login''ler. Bu login''ler artık kullanılmaz ama yetkileri tanımlı kalır; yetki gözden geçirmesini zorlaştırır ve gereksiz saldırı yüzeyi oluşturur.'
+    Recommendation = 'Listelenen login''lerin AD''de gerçekten silindiğini doğrulayın, sahip olduğu nesne ve veritabanlarını devrettikten sonra login''i kaldırın.'
+    Remediation    = 'DROP LOGIN [<DOMAIN\login>];'
+    Reference      = 'https://learn.microsoft.com/en-us/sql/relational-databases/system-stored-procedures/sp-validatelogins-transact-sql'
+    Test           = {
+        param($c)
+        try { $raw = @(Invoke-CuBiQuery -Connection $c.Connection -Query 'EXEC sys.sp_validatelogins;') }
+        catch { return New-CuBiResult NotApplicable "sp_validatelogins çalıştırılamadı (sysadmin veya securityadmin gerekir): $(Get-CuBiErrorMessage $_)" }
+        $rows = @($raw | ForEach-Object { [pscustomobject]@{ LoginName = $_.'NT Login'; Sid = $_.SID } })
+        if ($rows.Count -eq 0) { return New-CuBiResult Pass 'Tüm Windows login''leri Active Directory''de çözümlenebiliyor.' }
+        return New-CuBiResult Warning "$($rows.Count) Windows login'i Active Directory'de bulunamadı." $rows
+    }
+}
+
 # -------------------------------------------------------------- Authorization
 
 Add-CuBiCheck @{
@@ -1008,8 +1183,8 @@ Add-CuBiCheck @{
     Severity       = 'Low'
     Title          = 'Database ownership'
     Description    = 'Sahibi bulunamayan (silinmiş login) veya kişisel hesaplara ait veritabanları yönetim ve güvenlik açısından sorun yaratabilir.'
-    Recommendation = 'Veritabanı sahipliğini disable edilmiş özel bir login''e veya sa''ya (disable edilmiş) devredin.'
-    Remediation    = 'ALTER AUTHORIZATION ON DATABASE::[<veritabani>] TO [sa];'
+    Recommendation = 'Veritabanı sahipliğini sysadmin olmayan, disable edilmiş ve yalnızca bu amaçla kullanılan bir login''e devredin.'
+    Remediation    = 'ALTER AUTHORIZATION ON DATABASE::[<veritabani>] TO [<db_owner_login>];'
     Reference      = 'https://learn.microsoft.com/en-us/sql/t-sql/statements/alter-authorization-transact-sql'
     Test           = {
         param($c)
@@ -1020,6 +1195,260 @@ WHERE database_id > 4 AND source_database_id IS NULL AND name <> N'rdsadmin' AND
 '@)
         if ($rows.Count -eq 0) { return New-CuBiResult Pass 'Tüm veritabanlarının sahibi geçerli bir login.' }
         return New-CuBiResult Warning "$($rows.Count) veritabanının sahibi geçerli bir login değil." $rows
+    }
+}
+
+Add-CuBiCheck @{
+    Id             = 'PRIV-011'
+    Category       = 'Authorization'
+    Severity       = 'High'
+    Title          = 'Server roles with direct elevation-of-privilege risk'
+    Description    = 'securityadmin üyeleri server seviyesinde izin verebilir ve kendilerini fiilen sysadmin seviyesine yükseltebilir. CONTROL SERVER veya IMPERSONATE ANY LOGIN verilmiş server rollerinin üyeleri de rol listesinde sysadmin olarak görünmeden sysadmin''e eşdeğer yetki taşır.'
+    Recommendation = 'securityadmin rolünü sysadmin kadar hassas kabul edin ve üyelerini en aza indirin. Rollere CONTROL SERVER veya IMPERSONATE ANY LOGIN vermek yerine ihtiyaca özel dar izinler kullanın.'
+    Remediation    = "ALTER SERVER ROLE [securityadmin] DROP MEMBER [<login_adi>];`nREVOKE CONTROL SERVER FROM [<rol_adi>];"
+    Reference      = 'https://learn.microsoft.com/en-us/sql/relational-databases/security/authentication-access/server-level-roles'
+    Test           = {
+        param($c)
+        $rows = @(Invoke-CuBiQuery -Connection $c.Connection -Query @'
+SELECT r.name AS RoleName, m.name AS MemberName, m.type_desc AS MemberType, m.is_disabled AS IsDisabled,
+       CASE WHEN r.name = N'securityadmin' THEN N'securityadmin üyeliği'
+            ELSE N'Role CONTROL SERVER / IMPERSONATE ANY LOGIN verilmiş' END AS Risk
+FROM sys.server_role_members AS rm
+JOIN sys.server_principals AS r ON r.principal_id = rm.role_principal_id
+JOIN sys.server_principals AS m ON m.principal_id = rm.member_principal_id
+WHERE (r.name = N'securityadmin'
+       OR EXISTS (SELECT 1 FROM sys.server_permissions AS pe
+                  WHERE pe.grantee_principal_id = r.principal_id AND pe.class = 100 AND pe.state IN ('G', 'W')
+                    AND pe.permission_name IN (N'CONTROL SERVER', N'IMPERSONATE ANY LOGIN')))
+  AND m.name NOT LIKE N'##%' AND m.name NOT LIKE N'NT SERVICE\%' AND m.name <> N'rdsa'
+ORDER BY r.name, m.name;
+'@)
+        if ($rows.Count -eq 0) { return New-CuBiResult Pass 'Doğrudan yetki yükseltme riski taşıyan server rol üyeliği bulunmadı.' }
+        $enabled = @($rows | Where-Object { -not [bool]$_.IsDisabled })
+        if ($enabled.Count -gt 0) { return New-CuBiResult Fail "$($enabled.Count) etkin login, yetki yükseltme riski taşıyan bir server rolünün üyesi." $rows }
+        return New-CuBiResult Warning "$($rows.Count) disable edilmiş login, yetki yükseltme riski taşıyan bir server rolünün üyesi." $rows
+    }
+}
+
+Add-CuBiCheck @{
+    Id             = 'PRIV-012'
+    Category       = 'Authorization'
+    Severity       = 'Medium'
+    Title          = 'sysadmin members: individual accounts'
+    Description    = 'sysadmin rolüne grup yerine tek tek kullanıcı hesaplarının (Windows user veya SQL login) eklenmesi yetki yönetimini zorlaştırır; personel ayrıldığında veya görev değiştiğinde yetki kalıntıları oluşur.'
+    Recommendation = 'Yönetici yetkisini kişisel hesaplar yerine amaca özel AD grupları üzerinden verin. Günlük kullanılan hesaplar ile yönetici hesaplarını ayırın. sa (sid 0x01) bu kontrolde değil, AUTH-002''de değerlendirilir.'
+    Remediation    = "ALTER SERVER ROLE [sysadmin] ADD MEMBER [<DOMAIN\SQL_Admins>];`nALTER SERVER ROLE [sysadmin] DROP MEMBER [<login_adi>];"
+    Reference      = 'https://learn.microsoft.com/en-us/sql/relational-databases/security/securing-sql-server'
+    Test           = {
+        param($c)
+        $rows = @(Invoke-CuBiQuery -Connection $c.Connection -Query @'
+SELECT m.name AS LoginName, m.type_desc AS LoginType, m.create_date AS CreateDate
+FROM sys.server_role_members AS rm
+JOIN sys.server_principals AS r ON r.principal_id = rm.role_principal_id
+JOIN sys.server_principals AS m ON m.principal_id = rm.member_principal_id
+WHERE r.name = N'sysadmin' AND m.type IN ('S', 'U') AND m.is_disabled = 0 AND m.sid <> 0x01
+  AND m.name NOT LIKE N'##%' AND m.name NOT LIKE N'NT SERVICE\%' AND m.name NOT LIKE N'NT AUTHORITY\%' AND m.name <> N'rdsa'
+ORDER BY m.name;
+'@)
+        if ($rows.Count -eq 0) { return New-CuBiResult Pass 'sysadmin rolünde kişisel hesap yok; yetki gruplar üzerinden veriliyor.' }
+        return New-CuBiResult Warning "sysadmin rolünde $($rows.Count) etkin kişisel hesap (Windows user / SQL login) var." $rows
+    }
+}
+
+Add-CuBiCheck @{
+    Id             = 'PRIV-013'
+    Category       = 'Authorization'
+    Severity       = 'Low'
+    Title          = 'Powerful server roles: individual accounts'
+    Description    = 'serveradmin, setupadmin, processadmin, diskadmin, dbcreator, bulkadmin ve ##MS_DatabaseManager## / ##MS_LoginManager## / ##MS_ServerStateManager## gibi roller instance üzerinde geniş yetki verir. Bu rollerin kişisel hesaplara doğrudan atanması takibi zorlaştırır.'
+    Recommendation = 'Bu rollere üyelikleri gözden geçirin, gerekli olanları AD grupları üzerinden verin ve kullanılmayanları kaldırın.'
+    Remediation    = 'ALTER SERVER ROLE [<rol_adi>] DROP MEMBER [<login_adi>];'
+    Reference      = 'https://learn.microsoft.com/en-us/sql/relational-databases/security/authentication-access/server-level-roles'
+    Test           = {
+        param($c)
+        $rows = @(Invoke-CuBiQuery -Connection $c.Connection -Query @'
+SELECT r.name AS RoleName, m.name AS LoginName, m.type_desc AS LoginType, m.is_disabled AS IsDisabled
+FROM sys.server_role_members AS rm
+JOIN sys.server_principals AS r ON r.principal_id = rm.role_principal_id
+JOIN sys.server_principals AS m ON m.principal_id = rm.member_principal_id
+WHERE r.name IN (N'serveradmin', N'setupadmin', N'processadmin', N'diskadmin', N'dbcreator', N'bulkadmin',
+                 N'##MS_DatabaseManager##', N'##MS_LoginManager##', N'##MS_ServerStateManager##')
+  AND m.type IN ('S', 'U')
+  AND m.name NOT LIKE N'##%' AND m.name NOT LIKE N'NT SERVICE\%' AND m.name NOT LIKE N'NT AUTHORITY\%' AND m.name <> N'rdsa'
+ORDER BY r.name, m.name;
+'@)
+        if ($rows.Count -eq 0) { return New-CuBiResult Pass 'Güçlü server rollerinde kişisel hesap yok.' }
+        $note = ''
+        if ($c.Platform -eq 'AwsRds') { $note = ' Amazon RDS master user''ı bazı rollere AWS tarafından eklenir.' }
+        return New-CuBiResult Warning "Güçlü server rollerinde $($rows.Count) kişisel hesap üyeliği var.$note" $rows
+    }
+}
+
+Add-CuBiCheck @{
+    Id             = 'PRIV-014'
+    Category       = 'Authorization'
+    Severity       = 'Low'
+    Title          = 'Server permissions granted to logins and roles'
+    Description    = 'Server seviyesinde login''lere veya kullanıcı tanımlı rollere doğrudan verilmiş izinler (varsayılan CONNECT SQL hariç). Rol üyeliği listelerinde görünmedikleri için gözden kaçabilirler.'
+    Recommendation = 'Her iznin hangi ihtiyaç için verildiğini doğrulayın. İzinleri kişilere değil, amaca özel kullanıcı tanımlı server rollerine verin.'
+    Remediation    = 'REVOKE <izin> FROM [<login_adi>];'
+    Reference      = 'https://learn.microsoft.com/en-us/sql/relational-databases/security/permissions-database-engine'
+    Test           = {
+        param($c)
+        $rows = @(Invoke-CuBiQuery -Connection $c.Connection -Query @'
+SELECT pr.name AS Grantee, pr.type_desc AS GranteeType, pe.permission_name AS Permission, pe.state_desc AS State
+FROM sys.server_permissions AS pe
+JOIN sys.server_principals AS pr ON pr.principal_id = pe.grantee_principal_id
+WHERE pe.class = 100 AND pe.state IN ('G', 'W')
+  AND pe.permission_name <> N'CONNECT SQL'
+  AND pr.principal_id <> 2
+  AND pr.name NOT LIKE N'##%' AND pr.name NOT LIKE N'NT SERVICE\%' AND pr.name NOT LIKE N'NT AUTHORITY\%' AND pr.name <> N'rdsa'
+ORDER BY pr.name, pe.permission_name;
+'@)
+        if ($rows.Count -eq 0) { return New-CuBiResult Pass 'Login''lere veya rollere doğrudan verilmiş ek server izni yok.' }
+        $grantees = @($rows | Select-Object -ExpandProperty Grantee -Unique).Count
+        return New-CuBiResult Warning "$grantees principal'a toplam $($rows.Count) server izni doğrudan verilmiş." $rows
+    }
+}
+
+Add-CuBiCheck @{
+    Id             = 'PRIV-015'
+    Category       = 'Authorization'
+    Severity       = 'Low'
+    Title          = 'Custom server roles without members'
+    Description    = 'Üyesi olmayan kullanıcı tanımlı server rolleri genellikle eski yapılandırmalardan kalır. İzin taşıyorlarsa, ileride bir login''in eklenmesiyle fark edilmeden yetki verilmesine yol açabilir.'
+    Recommendation = 'Kullanılmayan rolleri ve izinlerini kaldırın.'
+    Remediation    = 'DROP SERVER ROLE [<rol_adi>];'
+    Reference      = 'https://learn.microsoft.com/en-us/sql/t-sql/statements/drop-server-role-transact-sql'
+    Test           = {
+        param($c)
+        $rows = @(Invoke-CuBiQuery -Connection $c.Connection -Query @'
+SELECT r.name AS RoleName, r.create_date AS CreateDate,
+       (SELECT COUNT(*) FROM sys.server_permissions AS pe WHERE pe.grantee_principal_id = r.principal_id) AS Permissions
+FROM sys.server_principals AS r
+WHERE r.type = 'R' AND r.is_fixed_role = 0 AND r.principal_id <> 2 AND r.name NOT LIKE N'##%'
+  AND NOT EXISTS (SELECT 1 FROM sys.server_role_members AS rm WHERE rm.role_principal_id = r.principal_id)
+ORDER BY r.name;
+'@)
+        if ($rows.Count -eq 0) { return New-CuBiResult Pass 'Üyesi olmayan kullanıcı tanımlı server rolü yok.' }
+        return New-CuBiResult Warning "$($rows.Count) kullanıcı tanımlı server rolünün üyesi yok." $rows
+    }
+}
+
+Add-CuBiCheck @{
+    Id             = 'PRIV-016'
+    Category       = 'Authorization'
+    Severity       = 'Low'
+    Title          = 'Custom database roles without members'
+    Description    = 'Üyesi olmayan kullanıcı tanımlı veritabanı rolleri genellikle eski uygulama sürümlerinden kalır. İzin taşıyorlarsa ileride fark edilmeden yetki verilmesine yol açabilir.'
+    Recommendation = 'Kullanılmayan veritabanı rollerini ve izinlerini kaldırın.'
+    Remediation    = "USE [<veritabani>];`nDROP ROLE [<rol_adi>];"
+    Reference      = 'https://learn.microsoft.com/en-us/sql/t-sql/statements/drop-role-transact-sql'
+    Platforms      = @('SqlServer', 'AwsRds', 'AzureSqlDb')
+    Test           = {
+        param($c)
+        $rows = @(Invoke-CuBiDatabaseQuery -Context $c -Query @'
+SELECT DB_NAME() AS DatabaseName, r.name AS RoleName, r.create_date AS CreateDate,
+       (SELECT COUNT(*) FROM sys.database_permissions AS pe WHERE pe.grantee_principal_id = r.principal_id) AS Permissions
+FROM sys.database_principals AS r
+WHERE r.type = 'R' AND r.is_fixed_role = 0 AND r.principal_id > 0
+  AND NOT EXISTS (SELECT 1 FROM sys.database_role_members AS rm WHERE rm.role_principal_id = r.principal_id);
+'@)
+        if ($rows.Count -eq 0) { return New-CuBiResult Pass 'Kullanıcı veritabanlarında üyesi olmayan özel rol yok.' }
+        return New-CuBiResult Warning "$($rows.Count) kullanıcı tanımlı veritabanı rolünün üyesi yok." $rows
+    }
+}
+
+# ----------------------------------------------------- Database Configuration
+
+Add-CuBiCheck @{
+    Id             = 'DB-001'
+    Category       = 'Database Configuration'
+    Severity       = 'Medium'
+    Title          = 'Database-level cross database ownership chaining'
+    Description    = 'Veritabanı seviyesinde DB_CHAINING açık olduğunda ownership chain veritabanı sınırını aşar; bir veritabanındaki kullanıcı, diğer veritabanındaki nesnelere doğrudan izni olmadan erişebilir.'
+    Recommendation = 'master, msdb ve tempdb dışındaki veritabanlarında DB_CHAINING kapalı olmalıdır. Veritabanları arası erişim için module signing kullanın.'
+    Remediation    = 'ALTER DATABASE [<veritabani>] SET DB_CHAINING OFF;'
+    Reference      = 'https://learn.microsoft.com/en-us/sql/database-engine/configure-windows/cross-db-ownership-chaining-server-configuration-option'
+    Test           = {
+        param($c)
+        $rows = @(Invoke-CuBiQuery -Connection $c.Connection -Query @'
+SELECT name AS DatabaseName, SUSER_SNAME(owner_sid) AS Owner, is_trustworthy_on AS IsTrustworthy
+FROM sys.databases
+WHERE is_db_chaining_on = 1 AND name NOT IN (N'master', N'msdb', N'tempdb', N'rdsadmin');
+'@)
+        if ($rows.Count -eq 0) { return New-CuBiResult Pass 'Kullanıcı veritabanlarında DB_CHAINING kapalı.' }
+        return New-CuBiResult Fail "$($rows.Count) veritabanında cross database ownership chaining açık." $rows
+    }
+}
+
+Add-CuBiCheck @{
+    Id             = 'DB-002'
+    Category       = 'Database Configuration'
+    Severity       = 'Low'
+    Title          = 'User database owned by sysadmin login'
+    Description    = 'Veritabanının sahibi sysadmin ise, veritabanındaki dbo kullanıcısı instance seviyesinde sysadmin login''ine eşlenir. TRUSTWORTHY, DB_CHAINING veya EXECUTE AS ile birleştiğinde db_owner yetkisi olan bir kullanıcı sysadmin yetkisine ulaşabilir.'
+    Recommendation = 'Kullanıcı veritabanlarının sahipliğini sysadmin olmayan, disable edilmiş ve yalnızca bu amaçla kullanılan bir login''e devredin.'
+    Remediation    = 'ALTER AUTHORIZATION ON DATABASE::[<veritabani>] TO [<db_owner_login>];'
+    Reference      = 'https://learn.microsoft.com/en-us/sql/relational-databases/security/trustworthy-database-property'
+    Test           = {
+        param($c)
+        $rows = @(Invoke-CuBiQuery -Connection $c.Connection -Query @'
+SELECT name AS DatabaseName, SUSER_SNAME(owner_sid) AS Owner, is_trustworthy_on AS IsTrustworthy, is_db_chaining_on AS IsDbChaining
+FROM sys.databases
+WHERE database_id > 4 AND source_database_id IS NULL AND state_desc = N'ONLINE' AND name <> N'rdsadmin'
+  AND IS_SRVROLEMEMBER('sysadmin', SUSER_SNAME(owner_sid)) = 1
+ORDER BY name;
+'@)
+        if ($rows.Count -eq 0) { return New-CuBiResult Pass 'Sahibi sysadmin olan kullanıcı veritabanı yok.' }
+        return New-CuBiResult Warning "$($rows.Count) kullanıcı veritabanının sahibi sysadmin yetkili bir login." $rows
+    }
+}
+
+Add-CuBiCheck @{
+    Id             = 'DB-003'
+    Category       = 'Database Configuration'
+    Severity       = 'Low'
+    Title          = 'User database owned by Windows account'
+    Description    = 'Sahibi kişisel bir Windows hesabı olan veritabanları, hesap kapatıldığında veya silindiğinde sahipsiz kalır; bazı işlemler (EXECUTE AS, job, replication) hata vermeye başlar ve sahiplik yetkisi kişiye bağlı kalır.'
+    Recommendation = 'Sahipliği kişisel hesaplar yerine, sysadmin olmayan ve disable edilmiş özel bir login''e devredin.'
+    Remediation    = 'ALTER AUTHORIZATION ON DATABASE::[<veritabani>] TO [<db_owner_login>];'
+    Reference      = 'https://learn.microsoft.com/en-us/sql/t-sql/statements/alter-authorization-transact-sql'
+    Test           = {
+        param($c)
+        $rows = @(Invoke-CuBiQuery -Connection $c.Connection -Query @'
+SELECT d.name AS DatabaseName, sp.name AS Owner, sp.is_disabled AS OwnerDisabled
+FROM sys.databases AS d
+JOIN sys.server_principals AS sp ON sp.sid = d.owner_sid
+WHERE d.database_id > 4 AND d.source_database_id IS NULL AND d.name <> N'rdsadmin' AND sp.type = 'U'
+ORDER BY d.name;
+'@)
+        if ($rows.Count -eq 0) { return New-CuBiResult Pass 'Sahibi kişisel Windows hesabı olan kullanıcı veritabanı yok.' }
+        return New-CuBiResult Warning "$($rows.Count) kullanıcı veritabanının sahibi bir Windows kullanıcı hesabı." $rows
+    }
+}
+
+Add-CuBiCheck @{
+    Id             = 'DB-004'
+    Category       = 'Database Configuration'
+    Severity       = 'Low'
+    Title          = 'AUTO_CLOSE enabled'
+    Description    = 'AUTO_CLOSE açık veritabanları son kullanıcı çıktığında kapanır ve her bağlantıda yeniden açılır. Contained veritabanlarında her login denemesi veritabanını açtırdığı için parola deneme ve denial-of-service saldırılarını kolaylaştırır; ayrıca performans sorunlarına yol açar.'
+    Recommendation = 'Kullanıcı veritabanlarında AUTO_CLOSE kapalı olmalıdır.'
+    Remediation    = 'ALTER DATABASE [<veritabani>] SET AUTO_CLOSE OFF;'
+    Reference      = 'https://learn.microsoft.com/en-us/sql/relational-databases/databases/security-best-practices-with-contained-databases'
+    Test           = {
+        param($c)
+        $rows = @(Invoke-CuBiQuery -Connection $c.Connection -Query @'
+SELECT name AS DatabaseName, containment_desc AS Containment, state_desc AS State
+FROM sys.databases
+WHERE database_id > 4 AND is_auto_close_on = 1 AND name <> N'rdsadmin'
+ORDER BY name;
+'@)
+        if ($rows.Count -eq 0) { return New-CuBiResult Pass 'AUTO_CLOSE açık kullanıcı veritabanı yok.' }
+        $contained = @($rows | Where-Object { $_.Containment -ne 'NONE' })
+        if ($contained.Count -gt 0) { return New-CuBiResult Fail "$($rows.Count) veritabanında AUTO_CLOSE açık; $($contained.Count) tanesi contained database." $rows }
+        return New-CuBiResult Warning "$($rows.Count) veritabanında AUTO_CLOSE açık." $rows
     }
 }
 
@@ -1239,6 +1668,24 @@ SELECT ISNULL(@logs, 6) AS NumErrorLogs;
 }
 
 # -------------------------------------------------------- Server Configuration
+
+Add-CuBiCheck @{
+    Id             = 'SRV-007'
+    Category       = 'Server Configuration'
+    Severity       = 'Low'
+    Title          = 'Pending configuration changes'
+    Description    = 'sp_configure ile değiştirilmiş fakat henüz RECONFIGURE veya restart ile devreye alınmamış ayarlar. Çalışan değer ile yapılandırılmış değer farklı olduğunda, bir sonraki RECONFIGURE veya restart sonrası güvenlik ayarları beklenmedik şekilde değişebilir.'
+    Recommendation = 'Bekleyen her değişikliğin bilinçli yapıldığını doğrulayın. İstenen değişiklikleri RECONFIGURE (dinamik ayarlar) veya planlı bir restart (statik ayarlar) ile devreye alın, istenmeyenleri geri alın.'
+    Remediation    = "EXEC sp_configure '<ayar_adi>', <calisan_deger>;`nRECONFIGURE;"
+    Reference      = 'https://learn.microsoft.com/en-us/sql/database-engine/configure-windows/server-configuration-options-sql-server'
+    Test           = {
+        param($c)
+        $rows = @($c.Configuration | Where-Object { [int]$_.value -ne [int]$_.value_in_use } |
+            ForEach-Object { [pscustomobject]@{ Option = $_.name; ConfiguredValue = $_.value; RunningValue = $_.value_in_use } })
+        if ($rows.Count -eq 0) { return New-CuBiResult Pass 'Bekleyen yapılandırma değişikliği yok.' }
+        return New-CuBiResult Warning "$($rows.Count) ayarın yapılandırılmış değeri çalışan değerden farklı." $rows
+    }
+}
 
 Add-CuBiCheck @{
     Id             = 'SRV-001'

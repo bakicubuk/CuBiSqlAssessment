@@ -1,5 +1,35 @@
 # Changelog
 
+## [1.3.0] - 2026-12-04
+
+### Eklenenler
+
+- 16 yeni kontrol; SQL Server ve Amazon RDS'te 61, Azure SQL Database'de 14 kontrol
+- **Information** kategorisi
+  - INFO-001 System overview: sürüm, patch seviyesi, edition, işletim sistemi, CPU / bellek, çalışma süresi
+  - INFO-002 Contained Availability Groups (SQL Server 2022+)
+- **Authentication**
+  - AUTH-008 SQL Authentication usage: aktif oturumların ne kadarının SQL Authentication kullandığı
+  - AUTH-009 NTLM Authentication usage: uzak Windows oturumlarında NTLM / Kerberos oranı, NTLM kullanan login / host / program listesi ve SPN kontrol komutları
+  - AUTH-010 Orphaned Windows logins (`sp_validatelogins`)
+- **Authorization**
+  - PRIV-011 Server roles with direct elevation-of-privilege risk
+  - PRIV-012 sysadmin members: individual accounts
+  - PRIV-013 Powerful server roles: individual accounts
+  - PRIV-014 Server permissions granted to logins and roles
+  - PRIV-015 Custom server roles without members
+  - PRIV-016 Custom database roles without members (tüm platformlar)
+- **Database Configuration** kategorisi
+  - DB-001 Database-level cross database ownership chaining
+  - DB-002 User database owned by sysadmin login
+  - DB-003 User database owned by Windows account
+  - DB-004 AUTO_CLOSE enabled
+- **Server Configuration**: SRV-007 Pending configuration changes
+
+### Değişenler
+
+- PRIV-009 önerisi güncellendi: veritabanı sahipliği sa yerine sysadmin olmayan, disable edilmiş özel bir login'e devredilmeli
+
 ## [1.2.0] - 2026-12-04
 
 ### Eklenenler

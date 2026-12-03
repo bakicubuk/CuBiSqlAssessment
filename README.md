@@ -3,7 +3,7 @@
 ![PowerShell](https://img.shields.io/badge/PowerShell-5.1%20%7C%207%2B-5391FE?logo=powershell&logoColor=white)
 ![SQL Server](https://img.shields.io/badge/SQL%20Server-2012%2B-CC2927?logo=microsoftsqlserver&logoColor=white)
 ![Platforms](https://img.shields.io/badge/platforms-SQL%20Server%20%7C%20AWS%20RDS%20%7C%20Azure%20SQL%20DB-0078D4)
-![Checks](https://img.shields.io/badge/checks-53-0f5ea8)
+![Checks](https://img.shields.io/badge/checks-69-0f5ea8)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
 **CuBİ SQL Server Security Assessment**, SQL Server instance'larının güvenlik yapılandırmasını hızlıca değerlendiren, tek dosyalık bir PowerShell aracıdır. Bir veya birden fazla instance'a bağlanır, **yalnızca read-only sorgular** çalıştırır ve sonuçları interaktif bir **HTML raporu** olarak sunar. Sonuçlar ayrıca JSON ve CSV olarak dışa aktarılabilir.
@@ -12,7 +12,7 @@
 
 ## Özellikler
 
-- **53 güvenlik kontrolü**: 9 kategori altında toplanır. Platforma göre uygun kontroller otomatik seçilir.
+- **69 güvenlik kontrolü**: 11 kategori altında toplanır. Platforma göre uygun kontroller otomatik seçilir.
 - **Üç platform**: SQL Server (on-premises / VM / Azure SQL Managed Instance), **Amazon RDS for SQL Server** ve **Azure SQL Database**. Platform otomatik algılanır.
 - **Microsoft Entra authentication**: Azure SQL Database için Entra Password, Entra Integrated ve Az PowerShell access token desteği.
 - **Grafik bağlantı penceresi**: Parametresiz çalıştırınca veya `Start-CuBiSqlAssessment.cmd` dosyasına çift tıklayınca açılır. Platform seçimi, açılır-kapanır **Bağlantı ayarları** ve **Rapor ayarları** bölümleri, bağlantı ve yetki testi.
@@ -47,7 +47,7 @@ Kategori ve status dağılımı:
 
 ![Kategori ve status dağılımı](images/report-matrix.png)
 
-Kategoriye göre gruplanmış bulgular; açıklama, öneri, örnek T-SQL ve referans:
+Kategoriye göre gruplanmış bulgular; açıklama, öneri, örnek komut, detay tablosu ve referans (NTLM Authentication usage açık):
 
 ![Bulgu detayı](images/report-findings.png)
 
@@ -191,13 +191,20 @@ Kayıtlı bir JSON sonucundan raporu yeniden üretme (sunucuya bağlanmaz):
 
 | Platform | Kontrol sayısı | Not |
 |---|---|---|
-| SQL Server | 45 | On-premises, VM ve Azure SQL Managed Instance |
-| Amazon RDS for SQL Server | 45 | AWS'nin yönettiği 8 kontrol `N/A` olarak işaretlenir (aşağıdaki tablolarda **RDS N/A**). `rdsa` ve `rdsadmin` gibi AWS tarafından yönetilen nesneler bulgulardan hariç tutulur. |
-| Azure SQL Database | 12 | Veritabanı seviyesindeki kontroller ve Azure'a özel kontroller (AZ-001 - AZ-008). Her veritabanı için ayrı bağlantı açılır. |
+| SQL Server | 61 | On-premises, VM ve Azure SQL Managed Instance |
+| Amazon RDS for SQL Server | 61 | AWS'nin yönettiği 9 kontrol `N/A` olarak işaretlenir (aşağıdaki tablolarda **RDS N/A**). `rdsa` ve `rdsadmin` gibi AWS tarafından yönetilen nesneler bulgulardan hariç tutulur. |
+| Azure SQL Database | 14 | System overview, veritabanı seviyesindeki kontroller ve Azure'a özel kontroller (AZ-001 - AZ-008). Her veritabanı için ayrı bağlantı açılır. |
 
 ## Kontroller
 
 **Platform** sütunu: **Tümü** = SQL Server, AWS RDS ve Azure SQL Database. Belirtilmeyen kontroller SQL Server ve AWS RDS'te çalışır.
+
+### Information
+
+| Id | Kontrol | Severity | Platform |
+|---|---|---|---|
+| INFO-001 | System overview (sürüm, patch seviyesi, edition, işletim sistemi, CPU / bellek, çalışma süresi) | Info | Tümü |
+| INFO-002 | Contained Availability Groups (SQL Server 2022+) | Info | RDS N/A |
 
 ### Surface Area
 
@@ -227,6 +234,9 @@ Kayıtlı bir JSON sonucundan raporu yeniden üretme (sunucuya bağlanmaz):
 | AUTH-005 | Weak SQL login passwords (boş, login adı ile aynı, yaygın parolalar) | High | |
 | AUTH-006 | Login auditing (failed logins) | Medium | RDS N/A |
 | AUTH-007 | Broad Windows group logins (BUILTIN, Everyone, SYSTEM) | Medium | |
+| AUTH-008 | SQL Authentication usage (aktif oturumların yüzdesi) | Medium | |
+| AUTH-009 | NTLM Authentication usage (uzak Windows oturumlarında NTLM / Kerberos oranı) | Medium | |
+| AUTH-010 | Orphaned Windows logins (AD'de bulunmayan hesaplar) | Medium | |
 | AZ-003 | SQL authentication logins | Medium | Azure SQL DB |
 | AZ-004 | Contained users with passwords | Medium | Azure SQL DB |
 | AZ-006 | Database principals by authentication type | Info | Azure SQL DB |
@@ -245,7 +255,22 @@ Kayıtlı bir JSON sonucundan raporu yeniden üretme (sunucuya bağlanmaz):
 | PRIV-008 | TRUSTWORTHY databases | High | |
 | PRIV-009 | Database ownership | Low | |
 | PRIV-010 | public database role permissions | Medium | Tümü |
+| PRIV-011 | Server roles with direct elevation-of-privilege risk (securityadmin, CONTROL SERVER verilmiş roller) | High | |
+| PRIV-012 | sysadmin members: individual accounts | Medium | |
+| PRIV-013 | Powerful server roles: individual accounts | Low | |
+| PRIV-014 | Server permissions granted to logins and roles | Low | |
+| PRIV-015 | Custom server roles without members | Low | |
+| PRIV-016 | Custom database roles without members | Low | Tümü |
 | AZ-005 | dbmanager and loginmanager members | High | Azure SQL DB |
+
+### Database Configuration
+
+| Id | Kontrol | Severity | Platform |
+|---|---|---|---|
+| DB-001 | Database-level cross database ownership chaining | Medium | |
+| DB-002 | User database owned by sysadmin login | Low | |
+| DB-003 | User database owned by Windows account | Low | |
+| DB-004 | AUTO_CLOSE enabled | Low | |
 
 ### Encryption
 
@@ -276,6 +301,7 @@ Kayıtlı bir JSON sonucundan raporu yeniden üretme (sunucuya bağlanmaz):
 | SRV-004 | Sample databases | Low | |
 | SRV-005 | Linked server login mappings | High | |
 | SRV-006 | Endpoint encryption (Mirroring / AG / Service Broker) | Medium | |
+| SRV-007 | Pending configuration changes (configured value ile running value farkı) | Low | |
 
 ### Backup & Recovery
 
@@ -315,6 +341,8 @@ Kayıtlı bir JSON sonucundan raporu yeniden üretme (sunucuya bağlanmaz):
 ## Güvenlik notları
 
 - Script yalnızca `SELECT`, sistem view'ları ve `xp_loginconfig` / `xp_instance_regread` gibi okuma amaçlı extended procedure'ler kullanır.
+- **AUTH-008** ve **AUTH-009** kontrolleri değerlendirme anındaki aktif oturumlara (sys.dm_exec_connections) bakar; geçmiş bağlantıları göremez. Sonuçların anlamlı olması için değerlendirmeyi uygulamaların çalıştığı saatlerde yapın. VIEW SERVER STATE yetkisi gerekir.
+- **AUTH-010** kontrolü sp_validatelogins ile Windows login'lerini Active Directory'de sorgular; sysadmin veya securityadmin yetkisi gerekir.
 - **AUTH-005** kontrolü `PWDCOMPARE` ile parola hash'lerini yerel olarak karşılaştırır. Parolalar ve hash'ler rapora yazılmaz. Bu kontrol `CONTROL SERVER` yetkisi gerektirir.
 - Entra access token yalnızca bellekte tutulur, rapora veya diske yazılmaz.
 - Rapor; login adları, veritabanı adları, firewall kuralları ve yapılandırma detayları içerir. **Raporu hassas veri olarak saklayın** ve yalnızca yetkili kişilerle paylaşın.
